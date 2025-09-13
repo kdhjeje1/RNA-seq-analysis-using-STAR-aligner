@@ -1,0 +1,98 @@
+# Make index file for STAR aligner mapping
+STAR –runMode genomeGenerate –genomeDir /path/to/usr --genomeFastaFiles /path/to/Fastafile –sjdbGTFfile /path/to/GTFfile
+
+# Mapping using STAR aligner
+STAR –genomeDir /path/to/index –runThreadN 4 –readFilesIn /path/to/Col-0_1.fastq.gz /path/to/Col-0_2.fastq.gz –readFilesCommand zcat –outFileNamePrefix /Col-0_output/ --outSAMtype BAM SortedByCoordinate
+
+# Indexing each bam file
+samtools index /Col-0_output.bam/
+
+# Generate bigwig file for IGV browser visualization
+bamCoverage -b /Col-0_output.bam/ --outFileFormat bigwig –normalizeUsing RPKM -o /Col-0.bw/ --binSize 10
+
+# Generate digital counts using the featureCounts
+library(Rsubread)
+library(stringr)
+setwd(“~/path/to/directory”)
+Col-0 = featureCounts(“~/path/to/directory/Col-0_output.bam”,isGTFAnnotationFile = TRUE,annot.ext = “GTF.file.name.gtf”,GTF.featureType = “exon”,GTF.attrType = “gene_id”,useMetaFeatures = TRUE)
+all_plus = Col-0$annotation$GeneID
+all_plus = as.data.frame(all_plus)
+names(all_plus) = “GeneID”
+head(all_plus)
+all_plus$Col-0 = Col-0$counts
+head(all_plus)
+row.names(all_plus) = all_plus$GeneID
+x = all_plus [order(row.names(all_plus)),]
+write.table(x, file=“Col-0_all_count.txt”,quote = FALSE, sep = “\t”, row.names = FALSE)
+
+# DEG analysis using edgeR
+library(edgeR)
+Col-0 <-read.table(‘Col-0_all_count.txt’,sep = ‘\t’, header = FALSE)
+geneCounts=data.frame(Col-0[,2])
+row.names(geneCounts)=Col-0[,1]
+sizeGeneCounts=dim(geneCounts)
+condition=c(rep(‘Col-0’,3))
+sampleNames=c(‘Col-0’)
+colnames(geneCounts)=sampleNames
+dge<-DGEList(counts = geneCounts, group = condition)
+keep=rowSums(cpm(dge)>0.5)>=2
+dge_filter=dge[keep, ]
+dim(dge)
+dim(dge_filter)
+dge_filter_cpm<-cpm(dge_filter, normalized.lib.sizes = TRUE)
+dge_logCPM=cpm(dge_filter_cpm, log = TRUE)
+write.table(dge_logCPM,file = ‘dge_logCPM.txt’,sep = ‘\t’,quote = FALSE)
+write.table(dge_filter_cpm,file = ‘dge_filter_cpm_value.txt’,sep = ‘\t’,quote = FALSE)
+dge_filter1=calcNormFactors(dge_filter)
+head(dge_filter$counts)
+head(dge_filter1$counts)
+dge_filter1$samples
+plotMDS(dge_filter1, cex=2)
+heatmap(cor(dge_logCPM))
+design<-model.matrix(~condition+0, data=dge_filter$samples)
+design
+colnames(design)
+colnames(design)=gsub(“condition”,“”,colnames(design))
+colnames(design)
+disp<-estimateGLMCommonDisp(dge_filter1,design)
+summary(disp)
+disp<-estimateGLMTrendedDisp(disp,design)
+disp<-estimateGLMTagwiseDisp(disp,design)
+summary(disp)
+fit<-glmFit(disp,design)
+summary(fit)
+head(fit$design)
+head(fit$fitted.values)
+Col-0_vs_mutant=makeContrasts(Col-0-mutant,levels = design)
+lrt.Col-0_vs_mutant=glmLRT(fit,contrast=Col-0_vs_mutant)
+head(lrt.Col-0_vs_mutant$table)
+summary(Col-0_vs_mutant)
+write.table(lrt.Col-0_vs_mutant,file=‘lrt.Col-0_vs_mutant_logFC.txt’,sep=‘\t’,quote = FALSE)
+res1=as.data.frame(lrt.Col-0_vs_mutant$table)
+res1Ordered=res1[order(res1$PValue),]
+res1sig=subset(res1Ordered, Pvalue<0.05)
+res1sig_logFC_updown=subset(res1sig,logFC > 1.0 | logFC < -1.0)
+res1sig_logFC_up=subset(res1sig,logFC > 1.0)
+res1sig_logFC_down=subset(res1sig,logFC < -1.0)
+write.table(res1sig_logFC_up,file = ‘Col-0_vs_mutant_edgeR_logFC_up.txt’,sep = ‘/t’,quote = FALSE)
+write.table(res1sig_logFC_down,file = ‘Col-0_vs_mutant_edgeR_logFC_down.txt’,sep = ‘/t’,quote = FALSE)
+write.table(res1sig_logFC_updown,file = ‘Col-0_vs_mutant_edgeR_logFC_updown.txt’,sep = ‘/t’,quote = FALSE)
+head(res1sig_logFC_up)
+head(res1sig_logFC_down)
+head(res1sig_logFC_updown)
+write.table(dge_filter1$counts,file=‘deg_filter1_counts.txt’,sep = ‘\t’,quote = FALSE)
+
+# Generate boxplot of logCPM
+boxplot(dge_logCPM,xlab=“”,ylab=“Log2 counts per million”,las=2)
+abline(h=median(dge_logCPM),col=“blue”)
+title(“Boxplots of logCPM”)
+
+# Generate plotSmear plot
+plotSmear(lrt.Col-0_vs_mutant)
+dt<-decideTestsDGE(lrt.Col-0_vs_mutant)
+summary(dt)
+isDE<-as.logical(dt)
+DEnames<-row.names(dge_filter1)[isDE]
+DEgenes<-lrt.Col-0_vs_mutant$table[DEnames, ]
+plotSmear(lrt.Col-0_vs_mutant, de.tags = DEnames)
+abline(h=c(-1,1),col=“blue”)
